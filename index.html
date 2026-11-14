@@ -1,0 +1,115 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Risco de queimadas · histórico NASA FIRMS</title>
+<link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.css">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Schibsted+Grotesk:wght@400;600;800&display=swap">
+<style>
+:root{--bg:#fbfcfb;--ink:#15233a;--muted:#5b6b80;--line:#d3dbd6;--ember:#e4572e;--ash:#c8d0d8}
+@media (prefers-color-scheme:dark){:root{--bg:#17222e;--ink:#e6edf5;--muted:#93a4b8;--line:#2b3a4a;--ash:#3a4a5c}}
+*{box-sizing:border-box}
+html,body{height:100%;margin:0}
+body{font:400 15px/1.45 "Schibsted Grotesk",system-ui,-apple-system,"Segoe UI",sans-serif;color:var(--ink)}
+#map{position:absolute;inset:0;background:#dfe7e1}
+#panel{position:absolute;z-index:1000;top:12px;left:12px;width:340px;max-height:calc(100% - 24px);overflow:auto;background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:16px;box-shadow:0 4px 18px rgba(0,0,0,.18)}
+@media (max-width:700px){#panel{top:auto;bottom:0;left:0;right:0;width:auto;max-height:58%;border-radius:12px 12px 0 0}}
+h1{font-size:1.35rem;margin:0 0 4px;font-weight:800;letter-spacing:-.01em}
+.s{color:var(--muted);margin:0 0 12px;font-size:.88rem}
+label{display:block;font-size:.8rem;color:var(--muted);margin-bottom:10px}
+label b{color:var(--ink)}
+input,select,button{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:6px 8px;width:100%}
+input[type=range]{padding:0;border:0;accent-color:var(--ember)}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+button{cursor:pointer;font-weight:600;margin-bottom:12px}
+button:hover{border-color:var(--ember)}
+:focus-visible{outline:2px solid var(--ember);outline-offset:2px}
+.big{display:flex;align-items:baseline;gap:10px;margin:4px 0}
+.big span{font-size:3rem;font-weight:800;line-height:1;font-variant-numeric:tabular-nums}
+.big em{font-style:normal;font-weight:600;font-size:1.1rem}
+.bar{height:6px;border-radius:3px;background:var(--ash);margin:6px 0 10px;overflow:hidden}.bar i{display:block;height:100%}
+.chips{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0}
+.chip{border:1px solid var(--line);border-radius:12px;padding:1px 9px;font-size:.78rem}
+.chip.on{border-color:var(--ember);color:var(--ember)}
+.note{font-size:.76rem;color:var(--muted);margin-top:10px}
+#st{font-size:.76rem;color:var(--muted);margin:-4px 0 10px}
+svg text{fill:var(--muted);font-size:9px}
+.err{color:#c0392b}
+</style>
+</head>
+<body>
+<div id="map"></div>
+<aside id="panel">
+<h1>Risco de queimadas</h1>
+<p class="s">Clique no mapa para estimar a chance de focos de calor perto de um ponto, com base no histórico do FIRMS.</p>
+<label>Raio de análise: <b id="rv">25 km</b><input id="r" type="range" min="5" max="50" step="5" value="25"></label>
+<div class="two">
+<label>Janela<select id="h"><option value="7">Próximos 7 dias</option><option value="15">Próximos 15 dias</option><option value="30">Próximos 30 dias</option></select></label>
+<label>A partir de<input id="d" type="date"></label>
+</div>
+<button id="gps" type="button">Usar minha localização</button>
+<div id="st">Carregando mapa de calor…</div>
+<div id="res"></div>
+</aside>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet/1.9.4/leaflet.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/leaflet.heat/0.2.0/leaflet-heat.js"></script>
+<script>
+const $=id=>document.getElementById(id);
+if(location.protocol!=="http:"&&location.protocol!=="https:"){$("res").innerHTML='<p class="err">Esta página precisa ser aberta pelo servidor. No terminal, rode <b>python server.py</b> e acesse <b>http://localhost:8000</b>. Abrir o arquivo direto não funciona.</p>';$("st").textContent="";throw new Error("sem servidor")}
+if(typeof L==="undefined"||typeof L.heatLayer==="undefined"){$("res").innerHTML='<p class="err">Não consegui carregar a biblioteca do mapa (Leaflet). Verifique sua conexão com a internet e recarregue.</p>';$("st").textContent="";throw new Error("Leaflet")}
+const NIV=[["Baixo","#3a7d5c"],["Moderado","#c9a227"],["Alto","#e4572e"],["Muito alto","#a01818"]];
+const map=L.map("map",{zoomControl:false}).setView([-14,-52],4);
+L.control.zoom({position:"bottomright"}).addTo(map);
+L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png",{maxZoom:18,attribution:"© OpenStreetMap"}).addTo(map);
+const heat=L.heatLayer([],{radius:11,blur:14,minOpacity:.25,max:1,gradient:{.2:"#f6d365",.5:"#f28c28",.8:"#d7301f",1:"#7f0000"}}).addTo(map);
+let pos=null,mk=null,circ=null,timer=null;
+$("d").value=new Date().toISOString().slice(0,10);
+const qs=()=>`h=${$("h").value}&date=${$("d").value}`;
+async function api(p){const r=await fetch(p),j=await r.json();if(!r.ok)throw new Error(j.erro||r.status);return j}
+function fail(e){$("res").innerHTML='<p class="err">'+String(e.message||e)+"</p>"}
+async function loadHeat(){
+  $("st").textContent="Carregando mapa de calor…";
+  try{const d=await api("/api/density?"+qs());heat.setLatLngs(d.pts);
+    $("st").textContent=d.n?`Mapa de calor: frequência histórica nesta janela (${d.n} anos).`:"Sem histórico para esta janela."}
+  catch(e){$("st").textContent="";fail(e)}
+}
+async function assess(){
+  if(!pos)return;
+  $("res").innerHTML='<p class="s">Calculando…</p>';
+  try{show(await api(`/api/risk?lat=${pos.lat}&lon=${pos.lng}&r=${$("r").value}&${qs()}`))}catch(e){fail(e)}
+}
+function chart(x){
+  const w=new Set(x.janela),M=["jan","abr","jul","out"];
+  let s='<svg viewBox="0 0 300 78" width="100%" role="img" aria-label="Frequência histórica por semana do ano">';
+  x.perfil.forEach((v,i)=>{const h=(v||0)*50;s+=`<rect x="${i*5.77}" y="${58-h}" width="4.6" height="${Math.max(h,1)}" rx="1" fill="${w.has(i)?"var(--ember)":"var(--ash)"}"/>`});
+  M.forEach((m,i)=>{s+=`<text x="${i*13*5.77}" y="72">${m}</text>`});
+  return s+"</svg>";
+}
+function show(x){
+  if(x.p==null){$("res").innerHTML='<p class="s">Histórico insuficiente para esta janela. Baixe mais anos com <code>python server.py fetch 5</code>.</p>';return}
+  const [nome,cor]=NIV[x.nivel],pct=Math.round(x.p*100);
+  let h=`<div class="big" style="color:${cor}"><span>${pct}%</span><em>${nome}</em></div>
+  <div class="bar"><i style="width:${pct}%;background:${cor}"></i></div>
+  <div>Em <b>${x.hits.length} de ${x.n} anos</b> houve ao menos um foco a ${$("r").value} km deste ponto nas semanas equivalentes.</div>`;
+  if(x.recentes!=null)h+=`<div style="margin-top:6px">Últimos 5 dias: <b>${x.recentes}</b> ${x.recentes==1?"foco":"focos"} no raio.${x.ajuste?" Nível elevado por atividade recente.":""}</div>`;
+  h+='<div class="chips">'+Object.keys(x.contagem).map(y=>`<span class="chip ${x.contagem[y]?"on":""}">${y}: ${x.contagem[y]}</span>`).join("")+"</div>"+chart(x);
+  h+='<p class="note">Estimativa de frequência histórica, não previsão física: não considera clima, umidade, vento nem causa do fogo. Focos detectados por satélite (VIIRS) podem falhar com nuvens ou entre passagens. Para decisões de campo, consulte também o Risco de Fogo do INPE.</p>';
+  $("res").innerHTML=h;
+}
+function place(ll){
+  pos=ll;
+  if(mk)map.removeLayer(mk);if(circ)map.removeLayer(circ);
+  mk=L.circleMarker(ll,{radius:6,color:"#15233a",weight:2,fillColor:"#e4572e",fillOpacity:1}).addTo(map);
+  circ=L.circle(ll,{radius:$("r").value*1000,color:"#e4572e",weight:1.5,fillOpacity:.06}).addTo(map);
+  assess();
+}
+map.on("click",e=>place(e.latlng));
+const later=f=>{clearTimeout(timer);timer=setTimeout(f,300)};
+$("r").oninput=()=>{$("rv").textContent=$("r").value+" km";if(circ)circ.setRadius($("r").value*1000);later(assess)};
+$("h").onchange=$("d").onchange=()=>{loadHeat();assess()};
+$("gps").onclick=()=>navigator.geolocation?navigator.geolocation.getCurrentPosition(p=>{const ll=L.latLng(p.coords.latitude,p.coords.longitude);map.setView(ll,9);place(ll)},()=>fail(new Error("Não consegui acessar sua localização."))):fail(new Error("Seu navegador não oferece localização."));
+loadHeat();
+</script>
+</body>
+</html>
